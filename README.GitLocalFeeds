@@ -50,13 +50,15 @@ Each package directory contains a normal OpenWrt package definition.
 Adding the Custom Feed
 ----------------------
 
-Add the custom feed to OpenWrt by editing feeds.conf or feeds.conf.default:
+feeds.conf.default carries the RDS feed as its last line, after the five
+upstream feeds that each release pins to an exact commit:
 
-    src-git rds https://github.com/<youruser>/rds-feed.git
+    src-git rds git@github.com:lsoltero/rds-openwrt-feeds.git;main
 
-Then update feeds:
-
-    ./scripts/feeds update -a
+On a build machine that has a checkout of the feed repository next to the
+OpenWrt tree (../rds-openwrt-feeds), update_feeds.sh uses that checkout
+directly instead, so package changes can be built before they are pushed.
+See "Feed Update Wrapper Script" below.
 
 
 Importing a Stock Package for Customization
@@ -106,93 +108,54 @@ Options explained:
 Feed Update Wrapper Script
 --------------------------
 
-Running the feed update steps manually is error-prone. The following wrapper
-script automates the full sequence including removal of broken upstream
-packages and reinstallation of RDS feed overrides.
+update_feeds.sh, in the root of the OpenWrt tree, runs the whole feed update
+in the right order:
 
-Save this as update_feeds.sh in the root of the OpenWrt tree:
+    ./update_feeds.sh
 
-    #!/bin/sh
-    # update_feeds.sh
-    #
-    # Automated feed update script for RDS OpenWrt builds.
-    #
-    # Usage:
-    #     ./update_feeds.sh
-    #
-    # This script performs three tasks:
-    #
-    #   1. Updates all feeds and installs all packages.
-    #   2. Removes known broken upstream packages that have missing
-    #      dependencies and will not compile.
-    #   3. Reinstalls overridden packages from the RDS feed so that
-    #      custom versions take priority over upstream.
+It does four things:
 
-    set -e
+    1. Chooses the source of the RDS feed. If ../rds-openwrt-feeds exists
+       (or the directory named by RDS_FEED_LOCAL), it writes feeds.conf as a
+       copy of feeds.conf.default with the rds line replaced by a src-link
+       to that checkout. feeds.conf is not tracked by git and is written
+       again on every run. Without a local checkout, feeds.conf.default is
+       used as it is and the feed is cloned from GitHub.
+    2. Updates all feeds and installs all packages.
+    3. Removes upstream packages listed in BROKEN_PACKAGES.
+    4. Reinstalls the packages listed in RDS_OVERRIDES from the RDS feed, so
+       the custom versions take priority over upstream.
 
-    echo ">>> Updating all feeds..."
-    ./scripts/feeds update -a
+Both lists are at the top of the script. Add a package to RDS_OVERRIDES
+whenever the RDS feed starts overriding an upstream package.
 
-    echo ">>> Installing all packages..."
-    ./scripts/feeds install -a
+Pinned feeds: a release tag pins each upstream feed to a commit
+("...git^<hash>"). scripts/feeds does not update a pinned feed that is
+already checked out. It deletes the checkout and clones it again only when
+its line in the feeds file changes, which is what happens after a rebase onto
+a new release tag.
 
-    # ---------------------------------------------------------------
-    # Remove broken upstream packages.
-    #
-    # These packages have unresolved dependencies and produce warnings
-    # during menuconfig and builds. Add new entries here as needed.
-    # ---------------------------------------------------------------
+Messages that can be ignored:
 
-    echo ">>> Removing broken upstream packages..."
-    ./scripts/feeds uninstall \
-        bsbf-resources \
-        bsbf-openwrt-resources \
-        luci-app-mjpg-streamer \
-        onionshare-cli
+    "has a build dependency on ..., which does not exist" during the update:
+    the package is installed a few lines later.
 
-    # ---------------------------------------------------------------
-    # Reinstall RDS feed overrides.
-    #
-    # After "install -a" upstream versions replace any RDS overrides.
-    # Force reinstall here to restore the custom versions.
-    #
-    # Update this list whenever a new package is overridden in the
-    # RDS feed repository.
-    # ---------------------------------------------------------------
-
-    echo ">>> Reinstalling RDS feed overrides..."
-    ./scripts/feeds install -f -p rds <package list>
-
-    echo ">>> Done."
-
-Make it executable:
-
-    chmod +x update_feeds.sh
-
-Update the <package list> placeholder with the actual list of packages
-that the RDS feed overrides from upstream.
+    "recursive dependency detected" from make defconfig or menuconfig, for
+    packages that are not selected (seen on 25.12.7 for dnsdist, snort3,
+    knot-resolver, openappid, luci-app-weechat).
 
 
 Daily Build Workflow
 --------------------
 
-With the wrapper script in place, the build workflow is:
-
     ./update_feeds.sh
     make menuconfig
     make -j$(nproc)
 
-Without the wrapper script, the manual sequence is:
+The manual sequence, without the wrapper script:
 
     ./scripts/feeds update -a
     ./scripts/feeds install -a
-
-    # Remove broken upstream packages
-    ./scripts/feeds uninstall \
-        bsbf-resources \
-        bsbf-openwrt-resources \
-        luci-app-mjpg-streamer \
-        onionshare-cli
 
     # Reinstall overridden packages from the RDS feed
     ./scripts/feeds install -f -p rds <package list>
@@ -293,18 +256,27 @@ Rule 4
 Updating the OpenWrt Fork
 -------------------------
 
-To update the upstream OpenWrt branch and rebase the RDS working branch,
-follow the full procedure documented in README.GitWorkFlow.
+To move the RDS working branch to a new upstream release, follow the full
+procedure documented in README.GitWorkFlow. The working branch is rebased
+onto the release TAG, not onto the tip of openwrt-25.12.
 
-Quick reference:
+Quick reference (OLD = v25.12.7, NEW = v25.12.8):
 
     git checkout openwrt-25.12
     git fetch upstream --tags
     git pull --rebase upstream openwrt-25.12
 
     git checkout rds-25.12
-    git rebase openwrt-25.12
-    git push --force-with-lease
+    git rebase --onto v25.12.8 v25.12.7 rds-25.12
+    # resolve feeds.conf.default: the tag's file + the rds line
+
+    ./update_feeds.sh
+    # build, flash, test
+
+    git tag -a rds-v25.12.8-1 rds-25.12 -m 'rds-25.12 on v25.12.8'
+    git push origin openwrt-25.12
+    git push origin rds-25.12 --force-with-lease
+    git push origin rds-v25.12.8-1
 
 See README.GitWorkFlow for pre-flight checks, conflict resolution,
 and the complete step-by-step procedure.

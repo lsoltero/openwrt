@@ -76,12 +76,42 @@ Instead create a working branch:
 All custom work should occur in this branch.
 
 
+Release Tags, Not the Branch Tip
+--------------------------------
+
+rds-25.12 is always based on an upstream RELEASE TAG (v25.12.7, v25.12.8,
+...), never on the tip of openwrt-25.12.
+
+Why:
+
+    The tag pins every feed to an exact commit in feeds.conf.default, so a
+    build can be repeated.
+    The image reports the release version (25.12.7) instead of
+    25.12-SNAPSHOT.
+    The kernel is the release kernel.
+
+Every version of rds-25.12 that was built and tested gets its own tag:
+
+    rds-v<release>-<n>        e.g. rds-v25.12.7-1
+
+The rebase below rewrites rds-25.12 and the push is forced. The tags are what
+keep earlier versions reachable on GitHub.
+
+Note: a release tag hard-codes the revision shown by the image
+(r33553-be3d18fc70 for v25.12.7). It does not change when RDS commits are
+added on top.
+
+
 Updating to a New Upstream Release
 -----------------------------------
 
-When a new upstream release arrives (e.g. 25.12.1), follow these steps in
-order. Do not skip the pre-flight checks -- they prevent nasty surprises
-during the rebase.
+When a new upstream release arrives, follow these steps in order. Do not skip
+the pre-flight checks -- they prevent nasty surprises during the rebase.
+
+In the commands below:
+
+    OLD = the release tag rds-25.12 is based on now    (example: v25.12.7)
+    NEW = the release tag to move to                   (example: v25.12.8)
 
 
 Step 1: Pre-flight Checks
@@ -104,38 +134,50 @@ Step 1: Pre-flight Checks
 
     # Show branch tracking info.
     # openwrt-25.12 should track upstream/openwrt-25.12.
-    # rds-25.12 should show how many commits ahead it is.
 
     git branch -vv
+
+    # Find OLD, the release tag the working branch is based on.
+    # The output looks like v25.12.7-6-gd2f32cc883: based on v25.12.7,
+    # with 6 commits on top.
+
+    git describe --tags --match 'v*' rds-25.12
 
     # List the commits that are unique to your working branch.
     # These are the commits that will be replayed during the rebase.
     # Verify this matches what you expect -- no missing or extra commits.
 
-    git log --oneline openwrt-25.12..rds-25.12
+    git log --oneline v25.12.7..rds-25.12
 
-    # Verify that your working branch forked from the tip of the
-    # tracking branch. The output hash should match the tip of
-    # openwrt-25.12 shown in "git branch -v".
+    # Verify that your working branch forked from that tag.
+    # The two hashes must match.
 
-    git merge-base rds-25.12 openwrt-25.12
+    git merge-base rds-25.12 v25.12.7
+    git rev-parse 'v25.12.7^{commit}'
 
-    # Check that your local tracking branch is in sync with origin.
-    # Both commands should produce no output.
+    # Check that the current working branch is tagged, so it stays
+    # reachable after the forced push. This must print a tag name.
+
+    git tag --points-at rds-25.12
+
+    # Check that your local branches are in sync with origin.
+    # All four commands should produce no output.
 
     git fetch origin
     git log --oneline origin/openwrt-25.12..openwrt-25.12
     git log --oneline openwrt-25.12..origin/openwrt-25.12
+    git log --oneline origin/rds-25.12..rds-25.12
+    git log --oneline rds-25.12..origin/rds-25.12
 
 
 Step 2: Clean Up Commits (Optional)
 ....................................
 
 If you have commits that should be squashed (e.g. a typo fix followed by
-the real fix), clean them up now with an interactive rebase:
+the real fix), clean them up now with an interactive rebase onto OLD:
 
     git checkout rds-25.12
-    git rebase -i openwrt-25.12
+    git rebase -i v25.12.7
 
 In the editor, use these commands to combine commits:
 
@@ -169,6 +211,10 @@ Step 4: Update the Tracking Branch
     git fetch upstream --tags
     git pull --rebase upstream openwrt-25.12
 
+    # The newest release tags. The last one is NEW.
+
+    git tag -l 'v25.12.*' | grep -v rc | sort -V | tail -n 3
+
 
 Step 5: Update Main (Optional, Good Hygiene)
 .............................................
@@ -183,26 +229,39 @@ Step 6: Check for Upstream-Merged Commits
 If your working branch contains commits from upstream PRs that may have
 been merged into the release, check for them now:
 
-    git log --oneline openwrt-25.12 | grep -i "<search term>"
+    git log --oneline v25.12.7..v25.12.8 | grep -i "<search term>"
 
 Example:
 
-    git log --oneline openwrt-25.12 | grep -i "AsiaRF AP7988"
+    git log --oneline v25.12.7..v25.12.8 | grep -i "AsiaRF AP7988"
 
-If the commit appears in the upstream branch, git will automatically
-skip it during the rebase (or produce an empty commit that you can
-skip with "git rebase --skip").
+If the commit appears upstream, git will automatically skip it during the
+rebase (or produce an empty commit that you can skip with
+"git rebase --skip").
 
 
-Step 7: Rebase Your Working Branch
-...................................
+Step 7: Rebase Your Working Branch onto the New Tag
+...................................................
 
     git checkout rds-25.12
-    git rebase openwrt-25.12
+    git rebase --onto v25.12.8 v25.12.7 rds-25.12
 
-This replays your custom commits on top of the updated upstream branch.
+This replays your custom commits on top of the new release.
 
-If you hit conflicts:
+EXPECT ONE CONFLICT, in feeds.conf.default, on the commit that adds the RDS
+feed. Each release pins the feeds to new commits, and that commit touches the
+same lines. The right result is the new tag's file plus the rds line that the
+commit adds. Take the tag's version, append the rds line, check, continue:
+
+    git show REBASE_HEAD:feeds.conf.default | grep ' rds '
+    git checkout v25.12.8 -- feeds.conf.default
+    git show REBASE_HEAD:feeds.conf.default | grep ' rds ' \
+        >> feeds.conf.default
+    cat feeds.conf.default        # five pinned feeds + the rds line
+    git add feeds.conf.default
+    git rebase --continue
+
+For any other conflict:
 
     # Edit the conflicting files to resolve
     git add <resolved-files>
@@ -216,9 +275,49 @@ To abandon the rebase entirely and return to the previous state:
 
     git rebase --abort
 
+Nothing has been pushed yet: origin still has the old rds-25.12.
 
-Step 8: Push Everything
-.......................
+
+Step 8: Update Feeds, Build and Test
+....................................
+
+Do this BEFORE pushing, so that only a version that boots is published.
+
+    # Keep the images that work today. "make dirclean" deletes bin/.
+    mkdir ../baseline-v25.12.7
+    cp -p bin/targets/mediatek/filogic/*ap7988-003*.itb \
+        bin/targets/mediatek/filogic/*.buildinfo ../baseline-v25.12.7/
+
+    # Feeds: the pinned commits changed, so the feed checkouts are deleted
+    # and cloned again. See README.GitLocalFeeds.
+    ./update_feeds.sh
+
+    # Config: refresh for the new release, then compare the selections
+    # with the saved ones. Expect no differences, or only options whose
+    # upstream default changed.
+    make defconfig
+    ./scripts/diffconfig.sh | diff rds-config/asiarf_ap7988-003.diffconfig -
+
+    # Full clean build. A release changes the kernel and often the C
+    # library; do not build on top of the old output.
+    make dirclean
+    make -j$(nproc) download
+    make -j$(nproc)
+
+Flash the board and check that it boots, the network and Wi-Fi come up, and
+the version is the new release.
+
+
+Step 9: Tag and Push
+....................
+
+    # Save the config that was built and tested.
+    ./scripts/diffconfig.sh > rds-config/asiarf_ap7988-003.diffconfig
+    git status --short rds-config
+    # If it changed: git add rds-config && git commit
+
+    # Tag the tested result.
+    git tag -a rds-v25.12.8-1 rds-25.12 -m 'rds-25.12 on v25.12.8'
 
     # Tracking branches are fast-forwards, no force needed.
     git push origin openwrt-25.12
@@ -227,9 +326,10 @@ Step 8: Push Everything
     # Working branch history was rewritten by the rebase.
     # --force-with-lease is required but safer than --force.
     git push origin rds-25.12 --force-with-lease
+    git push origin rds-v25.12.8-1
 
 
-Step 9: Restore Stashed Changes
+Step 10: Restore Stashed Changes
 ................................
 
 If you stashed changes in Step 3:
@@ -237,14 +337,46 @@ If you stashed changes in Step 3:
     git stash pop
 
 
-Step 10: Verify
+Step 11: Verify
 ...............
 
-    # Confirm your commits are cleanly on top of the new upstream.
-    git log --oneline openwrt-25.12..rds-25.12
+    # Confirm your commits are cleanly on top of the new release.
+    git log --oneline v25.12.8..rds-25.12
 
-    # Confirm the merge base is now the new tip of openwrt-25.12.
-    git merge-base rds-25.12 openwrt-25.12
+    # Confirm the merge base is the new tag. The two hashes must match.
+    git merge-base rds-25.12 v25.12.8
+    git rev-parse 'v25.12.8^{commit}'
+
+    # Confirm origin has the branch and the tag.
+    git ls-remote origin refs/heads/rds-25.12 'refs/tags/rds-v25.12.8-1'
+
+
+Going Back to an Earlier Version
+---------------------------------
+
+Every tested version is a tag, so an earlier tree can be checked out and
+rebuilt at any time:
+
+    git tag -l 'rds-v*'
+    git checkout rds-v25.12.2-1          # look at it or build it
+    git checkout rds-25.12               # return
+
+
+Saved Build Configuration
+-------------------------
+
+rds-config/asiarf_ap7988-003.diffconfig holds the build selections: only the
+options that differ from the OpenWrt defaults, about 140 lines. It is the
+copy of the configuration that lives on GitHub.
+
+Save the current configuration:
+
+    ./scripts/diffconfig.sh > rds-config/asiarf_ap7988-003.diffconfig
+
+Rebuild a full .config from it:
+
+    cp rds-config/asiarf_ap7988-003.diffconfig .config
+    make defconfig
 
 
 Deleting Stale PR Branches
@@ -318,7 +450,7 @@ Apply patches with:
 
 Generate patches from your working branch:
 
-    git format-patch openwrt-25.12 -o patches/
+    git format-patch v25.12.7 -o patches/        # OLD: the base tag
 
 This approach makes upgrading between OpenWrt versions significantly easier.
 
@@ -329,31 +461,46 @@ Recommended Vendor Branch Layout
     openwrt
     ├── main
     ├── openwrt-25.12
-    └── rds-25.12
+    ├── rds-25.12
+    └── tags: v25.12.x (upstream), rds-v25.12.x-n (ours)
 
     openwrt-25.12
         Pure upstream tracking branch. Never commit directly.
 
     rds-25.12
-        RDS/PredictWind DataHub firmware modifications.
-        Always rebased on top of openwrt-25.12.
+        RDS DataHub firmware modifications.
+        Always rebased on top of an upstream release tag.
+
+    rds-v<release>-<n>
+        One tag for every version of rds-25.12 that was built and tested.
+
+Everything is pushed to GitHub (origin) only.
 
 
 Quick Reference: Update Checklist
 ----------------------------------
 
+OLD = v25.12.7, NEW = v25.12.8 in this example.
+
     [ ] git status                          # clean working tree?
-    [ ] git log --oneline openwrt-25.12..rds-25.12   # expected commits?
+    [ ] git describe --tags --match 'v*' rds-25.12   # which tag is OLD?
+    [ ] git log --oneline v25.12.7..rds-25.12        # expected commits?
+    [ ] git tag --points-at rds-25.12       # current version tagged?
     [ ] git stash                           # if needed
     [ ] git checkout openwrt-25.12
     [ ] git fetch upstream --tags
     [ ] git pull --rebase upstream openwrt-25.12
     [ ] git checkout rds-25.12
-    [ ] git rebase openwrt-25.12
+    [ ] git rebase --onto v25.12.8 v25.12.7 rds-25.12
+    [ ]     resolve feeds.conf.default: tag's file + the rds line
+    [ ] save the working images, ./update_feeds.sh, make defconfig
+    [ ] make dirclean, build, flash, test
+    [ ] git tag -a rds-v25.12.8-1 rds-25.12 -m '...'
     [ ] git push origin openwrt-25.12
     [ ] git push origin rds-25.12 --force-with-lease
+    [ ] git push origin rds-v25.12.8-1
     [ ] git stash pop                       # if stashed
-    [ ] git log --oneline openwrt-25.12..rds-25.12   # verify
+    [ ] git log --oneline v25.12.8..rds-25.12        # verify
 
 
 Notes
